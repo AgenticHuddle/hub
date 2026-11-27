@@ -77,3 +77,8 @@ Stack: Kotlin, Ktor (CIO and WebSockets), kotlinx.serialization, Gradle Kotlin D
 - detekt, including the custom `OneClassPerFileRule` from `detekt-rules/`
 - the tests
 - the Kover gate, which fails the build below 80% line coverage
+
+## License
+
+[MIT](LICENSE) © 2026 Simeon L. ([@DerSimeon](https://github.com/DerSimeon)) and the AgenticHuddle contributors.
+You may use, change and share this code freely. Keep the license text and the copyright line in every copy.
