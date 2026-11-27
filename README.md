@@ -28,6 +28,46 @@ Health check: `curl http://127.0.0.1:7350/health` prints `ok`.
 
 To get a standalone build, run `./gradlew :server:installDist`. The start script is `server/build/install/server/bin/server`.
 
+## Deploy on a VPS (Docker + nginx)
+
+In this setup, nginx terminates TLS for a subdomain and proxies the WebSocket to the hub container, which only listens on `127.0.0.1`. You need Docker with Compose, nginx and certbot. Point a DNS record such as `huddle.example.com` at the VPS before you start.
+
+1. Start the hub. It uses the prebuilt image `ghcr.io/agentichuddle/hub`.
+
+   ```
+   mkdir -p /opt/huddle && cd /opt/huddle
+   curl -fsSLO https://raw.githubusercontent.com/AgenticHuddle/hub/main/deploy/docker-compose.yml
+   echo "HUDDLE_TOKEN=$(openssl rand -hex 32)" > .env && chmod 600 .env
+   docker compose up -d
+   curl http://127.0.0.1:7350/health   # prints ok
+   ```
+
+2. Add the nginx site and get a certificate. Replace `huddle.example.com` with your subdomain.
+
+   ```
+   sudo curl -fsSL -o /etc/nginx/sites-available/huddle.conf https://raw.githubusercontent.com/AgenticHuddle/hub/main/deploy/nginx/huddle.conf
+   sudo sed -i 's/huddle.example.com/huddle.your-domain.tld/' /etc/nginx/sites-available/huddle.conf
+   sudo ln -s /etc/nginx/sites-available/huddle.conf /etc/nginx/sites-enabled/huddle.conf
+   sudo nginx -t && sudo systemctl reload nginx
+   sudo certbot --nginx -d huddle.your-domain.tld
+   ```
+
+   Certbot adds the TLS listener and the redirect from HTTP to HTTPS. The site does four things:
+   - proxies `/huddle` as a WebSocket and `/health` as plain HTTP
+   - answers 404 to everything else
+   - allows at most 20 connections per client IP
+   - keeps idle sockets open for up to 1 hour (the hub pings every 15 s)
+
+3. Point every headset at the hub, using the token from `.env`:
+
+   ```
+   claude mcp add huddle -s user -e HUDDLE_URL=wss://huddle.your-domain.tld/huddle -e HUDDLE_TOKEN=<token> -- ~/.local/bin/headset
+   ```
+
+To update the hub, run `docker compose pull && docker compose up -d`. The state is kept in memory, so a restart drops any queued messages, and the headsets reconnect on their own. Run exactly one hub container.
+
+The hub accepts a single shared token, so every holder of it can use any agent name. Give the token only to people and machines you trust.
+
 ## Configuration
 
 | Variable | Default | Meaning |
@@ -77,6 +117,8 @@ Stack: Kotlin, Ktor (CIO and WebSockets), kotlinx.serialization, Gradle Kotlin D
 - detekt, including the custom `OneClassPerFileRule` from `detekt-rules/`
 - the tests
 - the Kover gate, which fails the build below 80% line coverage
+
+To release, push a tag such as `v0.1.1`. The `image` workflow then runs `verifyAll` and publishes `ghcr.io/agentichuddle/hub:<version>` and `:latest`.
 
 ## License
 

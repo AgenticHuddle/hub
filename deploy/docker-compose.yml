@@ -1,0 +1,13 @@
+# Runs the hub on the VPS. Nginx on the host terminates TLS and proxies to 127.0.0.1:7350.
+# Put HUDDLE_TOKEN=<long random secret> into a .env file next to this file, then: docker compose up -d
+services:
+  hub:
+    image: ghcr.io/agentichuddle/hub:latest
+    restart: unless-stopped
+    environment:
+      HUDDLE_TOKEN: ${HUDDLE_TOKEN:?Set HUDDLE_TOKEN in .env}
+      # HUDDLE_QUEUE_LIMIT: "100"
+      # HUDDLE_MAX_HOPS: "8"
+    ports:
+      # Loopback only: the hub is reachable from the internet through nginx, never directly.
+      - "127.0.0.1:7350:7350"
