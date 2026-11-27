@@ -2,14 +2,22 @@ package dev.agentichuddle.hub
 
 import kotlinx.coroutines.channels.Channel
 import kotlinx.coroutines.test.runTest
+import org.junit.jupiter.api.io.TempDir
+import java.io.IOException
+import java.nio.file.Path
 import java.time.Clock
+import java.time.Duration
 import java.time.Instant
+import java.time.ZoneId
 import java.time.ZoneOffset
+import java.time.temporal.ChronoUnit
+import kotlin.io.path.listDirectoryEntries
 import kotlin.test.Test
 import kotlin.test.assertEquals
 import kotlin.test.assertIs
 import kotlin.test.assertNull
 import kotlin.test.assertTrue
+import kotlin.time.Duration.Companion.hours
 
 class RouterTest {
 
@@ -131,6 +139,154 @@ class RouterTest {
         assertEquals("bad_name", failureCode(router.send("alice", ClientFrame.Send("B O B", "hi"))))
         assertEquals("empty", failureCode(router.send("alice", ClientFrame.Send("bob", "  "))))
         assertEquals("too_large", failureCode(router.send("alice", ClientFrame.Send("bob", "toolong"))))
+    }
+
+    @Test
+    fun `an agent with acks gets unconfirmed messages again on its next join`() = runTest {
+        val router = router()
+        val first = outbox()
+        router.join("bob", null, first, acks = true)
+        router.send("alice", ClientFrame.Send(to = "bob", text = "one"))
+        router.send("alice", ClientFrame.Send(to = "bob", text = "two"))
+        router.ack("bob", "m1")
+        router.leave("bob", first)
+
+        val second = outbox()
+        router.join("bob", null, second, acks = true)
+
+        assertEquals(listOf("one", "two"), first.drain().filterIsInstance<ServerFrame.Message>().map { it.text })
+        assertEquals(listOf("two"), second.drain().filterIsInstance<ServerFrame.Message>().map { it.text })
+    }
+
+    @Test
+    fun `only the recipient can confirm a message and unknown ids are ignored`() = runTest {
+        val router = router()
+        router.send("alice", ClientFrame.Send(to = "bob", text = "for bob"))
+
+        router.ack("carol", "m1")
+        router.ack("bob", "nope")
+        val bob = outbox()
+        router.join("bob", null, bob, acks = true)
+
+        assertEquals(1, bob.drain().filterIsInstance<ServerFrame.Message>().size)
+    }
+
+    @Test
+    fun `an agent without acks gets queued messages only once`() = runTest {
+        val router = router()
+        router.send("alice", ClientFrame.Send(to = "bob", text = "once"))
+        val first = outbox()
+        router.join("bob", null, first)
+        router.leave("bob", first)
+        router.send("alice", ClientFrame.Send(to = "bob", text = "online later"))
+
+        val second = outbox()
+        router.join("bob", null, second, acks = true)
+
+        assertEquals(listOf("once"), first.drain().filterIsInstance<ServerFrame.Message>().map { it.text })
+        assertEquals(listOf("online later"), second.drain().filterIsInstance<ServerFrame.Message>().map { it.text })
+    }
+
+    @Test
+    fun `unconfirmed messages count against the queue limit while the agent is online`() = runTest {
+        val router = router(HubConfig(queueLimit = 1))
+        router.join("bob", null, outbox(), acks = true)
+
+        val first = router.send("alice", ClientFrame.Send(to = "bob", text = "one"))
+        val second = router.send("alice", ClientFrame.Send(to = "bob", text = "two"))
+        router.ack("bob", (first as ServerFrame.Ack).id)
+        val third = router.send("alice", ClientFrame.Send(to = "bob", text = "three"))
+
+        assertEquals(DeliveryStatus.DELIVERED, first.status)
+        assertEquals("queue_full", failureCode(second))
+        assertIs<ServerFrame.Ack>(third)
+    }
+
+    @Test
+    fun `waiting messages and their hop counts survive a restart`(@TempDir dir: Path) = runTest {
+        val before = Router(HubConfig(), clock, FileMessageStore(dir)) { "m${++nextId}" }
+        before.send("alice", ClientFrame.Send(to = "bob", text = "q", replyTo = "older"))
+
+        val after = Router(HubConfig(), clock, FileMessageStore(dir)) { "m${++nextId}" }
+        val bob = outbox()
+        after.join("bob", null, bob, acks = true)
+        val message = bob.drain().filterIsInstance<ServerFrame.Message>().single()
+        after.send("bob", ClientFrame.Send(to = "alice", text = "a", replyTo = message.id))
+        after.ack("bob", message.id)
+
+        assertEquals("q", message.text)
+        val alice = outbox()
+        Router(HubConfig(), clock, FileMessageStore(dir)).join("alice", null, alice)
+        assertEquals(2, (alice.drain().last() as ServerFrame.Message).hops)
+        val bobAgain = outbox()
+        Router(HubConfig(), clock, FileMessageStore(dir)).join("bob", null, bobAgain)
+        assertEquals(1, bobAgain.drain().size)
+    }
+
+    @Test
+    fun `a message the store cannot keep is refused, and a failed delete is not an error`() = runTest {
+        val broken = object : MessageStore {
+            var saves = 0
+
+            override fun load() = emptyList<ServerFrame.Message>()
+
+            override fun save(message: ServerFrame.Message) {
+                if (++saves > 1) throw IOException("disk full")
+            }
+
+            override fun delete(message: ServerFrame.Message) {
+                throw IOException("read-only")
+            }
+        }
+        val router = Router(HubConfig(), clock, broken) { "m${++nextId}" }
+
+        router.send("alice", ClientFrame.Send(to = "bob", text = "fits"))
+        val refused = router.send("alice", ClientFrame.Send(to = "bob", text = "does not fit"))
+        val bob = outbox()
+        router.join("bob", null, bob)
+
+        assertEquals("store_failed", failureCode(refused))
+        assertEquals(listOf("fits"), bob.drain().filterIsInstance<ServerFrame.Message>().map { it.text })
+    }
+
+    @Test
+    fun `messages expire after the TTL and stop counting against the queue limit`() = runTest {
+        var now = Instant.parse("2026-11-27T10:00:00Z")
+        val moving = object : Clock() {
+            override fun getZone(): ZoneId = ZoneOffset.UTC
+
+            override fun withZone(zone: ZoneId): Clock = this
+
+            override fun instant(): Instant = now
+        }
+        val router = Router(HubConfig(queueLimit = 2, messageTtl = 48.hours), moving) { "m${++nextId}" }
+
+        router.send("alice", ClientFrame.Send(to = "bob", text = "old"))
+        now = now.plus(24, ChronoUnit.HOURS)
+        router.send("alice", ClientFrame.Send(to = "bob", text = "new"))
+        now = now.plus(24, ChronoUnit.HOURS)
+        val atLimit = router.send("alice", ClientFrame.Send(to = "bob", text = "refused"))
+        now = now.plusSeconds(1)
+        val afterExpiry = router.send("alice", ClientFrame.Send(to = "bob", text = "newest"))
+        val bob = outbox()
+        router.join("bob", null, bob, acks = true)
+
+        assertEquals("queue_full", failureCode(atLimit))
+        assertIs<ServerFrame.Ack>(afterExpiry)
+        assertEquals(listOf("new", "newest"), bob.drain().filterIsInstance<ServerFrame.Message>().map { it.text })
+    }
+
+    @Test
+    fun `expired messages are dropped from the store on startup`(@TempDir dir: Path) = runTest {
+        Router(HubConfig(), clock, FileMessageStore(dir)) { "m${++nextId}" }
+            .send("alice", ClientFrame.Send(to = "bob", text = "stale"))
+        val later = Clock.offset(clock, Duration.ofHours(49))
+
+        val bob = outbox()
+        Router(HubConfig(), later, FileMessageStore(dir)).join("bob", null, bob)
+
+        assertEquals(1, bob.drain().size)
+        assertTrue(dir.listDirectoryEntries().isEmpty())
     }
 
     @Test

@@ -9,7 +9,7 @@ enum class DeliveryStatus {
     @SerialName("delivered")
     DELIVERED,
 
-    /** The recipient is offline; the hub hands the message over when it joins. */
+    /** The recipient is offline; the hub hands the message over if it joins within the message TTL. */
     @SerialName("queued")
     QUEUED,
 }

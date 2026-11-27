@@ -7,11 +7,13 @@ import org.slf4j.LoggerFactory
 fun main() {
     val config = HubConfig.fromEnvironment(System.getenv())
     LoggerFactory.getLogger("huddle").info(
-        "Huddle hub on ws://{}:{}/huddle ({})",
+        "Huddle hub on ws://{}:{}/huddle ({}, {})",
         config.host,
         config.port,
         if (config.token == null) "no token, loopback only" else "token required",
+        config.dataDir?.let { "waiting messages in $it" } ?: "waiting messages in memory only",
     )
-    embeddedServer(CIO, port = config.port, host = config.host) { huddleModule(Router(config)) }
+    val router = Router(config, store = config.dataDir?.let(::FileMessageStore) ?: MemoryOnlyStore)
+    embeddedServer(CIO, port = config.port, host = config.host) { huddleModule(router) }
         .start(wait = true)
 }

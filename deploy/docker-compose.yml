@@ -8,6 +8,13 @@ services:
       HUDDLE_TOKEN: ${HUDDLE_TOKEN:?Set HUDDLE_TOKEN in .env}
       # HUDDLE_QUEUE_LIMIT: "100"
       # HUDDLE_MAX_HOPS: "8"
+      # HUDDLE_MESSAGE_TTL_HOURS: "48"
+    volumes:
+      # Messages that wait for their recipient. Keeps them across restarts and image updates.
+      - huddle-data:/var/lib/huddle
     ports:
       # Loopback only: the hub is reachable from the internet through nginx, never directly.
       - "127.0.0.1:7350:7350"
+
+volumes:
+  huddle-data:

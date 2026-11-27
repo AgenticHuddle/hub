@@ -7,10 +7,13 @@ import kotlinx.serialization.Serializable
 @Serializable
 sealed interface ClientFrame {
 
-    /** First frame on every connection. */
+    /**
+     * First frame on every connection. With [acks] the client confirms each message it receives with an
+     * [Ack], and the hub keeps every message until then. Without it, a message counts as received once sent.
+     */
     @Serializable
     @SerialName("hello")
-    data class Hello(val name: String, val token: String? = null) : ClientFrame
+    data class Hello(val name: String, val token: String? = null, val acks: Boolean = false) : ClientFrame
 
     @Serializable
     @SerialName("send")
@@ -24,4 +27,9 @@ sealed interface ClientFrame {
     @Serializable
     @SerialName("who")
     data class Who(val ref: String? = null) : ClientFrame
+
+    /** Confirms that the client has message [id]. The hub does not answer it. */
+    @Serializable
+    @SerialName("ack")
+    data class Ack(val id: String) : ClientFrame
 }

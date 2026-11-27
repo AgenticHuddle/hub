@@ -31,9 +31,9 @@ class HuddleModuleTest {
         return huddleJson.decodeFromString(ServerFrame.serializer(), (frame as Frame.Text).readText())
     }
 
-    private suspend fun HttpClient.join(name: String): DefaultClientWebSocketSession {
+    private suspend fun HttpClient.join(name: String, acks: Boolean = false): DefaultClientWebSocketSession {
         val session = webSocketSession("/huddle")
-        session.sendRaw("""{"type":"hello","name":"$name"}""")
+        session.sendRaw("""{"type":"hello","name":"$name","acks":$acks}""")
         assertIs<ServerFrame.Welcome>(session.next())
         return session
     }
@@ -63,6 +63,37 @@ class HuddleModuleTest {
         assertEquals("ping", message.text)
         assertEquals("alice", message.from)
         assertEquals(1, (reply as ServerFrame.Message).hops)
+    }
+
+    @Test
+    fun `a message comes again after a reconnect until the agent acks it`() = testApplication {
+        val client = wsClient()
+        val alice = client.join("alice")
+        val first = client.join("bob", acks = true)
+        alice.sendRaw("""{"type":"send","to":"bob","text":"ping"}""")
+        alice.next()
+        val sent = first.next() as ServerFrame.Message
+        first.close()
+        awaitOffline(alice, "bob")
+
+        val second = client.join("bob", acks = true)
+        val again = second.next() as ServerFrame.Message
+        second.sendRaw("""{"type":"ack","id":"${again.id}"}""")
+        second.close()
+        awaitOffline(alice, "bob")
+        val third = client.join("bob", acks = true)
+        third.sendRaw("""{"type":"who","ref":"w"}""")
+
+        assertEquals(sent, again)
+        assertIs<ServerFrame.Roster>(third.next())
+    }
+
+    /** Asks the hub through [observer] until [name] has left the roster. */
+    private suspend fun awaitOffline(observer: DefaultClientWebSocketSession, name: String) {
+        do {
+            observer.sendRaw("""{"type":"who"}""")
+            val online = (observer.next() as ServerFrame.Roster).online
+        } while (name in online)
     }
 
     @Test

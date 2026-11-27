@@ -1,9 +1,11 @@
 package dev.agentichuddle.hub
 
+import java.nio.file.Path
 import kotlin.test.Test
 import kotlin.test.assertEquals
 import kotlin.test.assertFailsWith
 import kotlin.test.assertNull
+import kotlin.time.Duration.Companion.hours
 
 class HubConfigTest {
 
@@ -26,10 +28,15 @@ class HubConfigTest {
                 "HUDDLE_TOKEN" to " ",
                 "HUDDLE_QUEUE_LIMIT" to "5",
                 "HUDDLE_MAX_HOPS" to "3",
+                "HUDDLE_DATA_DIR" to "/var/lib/huddle",
+                "HUDDLE_MESSAGE_TTL_HOURS" to "12",
             ),
         )
 
-        assertEquals(HubConfig(host = "localhost", port = 9000, queueLimit = 5, maxHops = 3), config)
+        val expected = HubConfig(host = "localhost", port = 9000, queueLimit = 5, maxHops = 3, messageTtl = 12.hours)
+        assertEquals(expected.copy(dataDir = Path.of("/var/lib/huddle")), config)
+        assertEquals(48.hours, HubConfig.fromEnvironment(emptyMap()).messageTtl)
+        assertNull(HubConfig.fromEnvironment(mapOf("HUDDLE_DATA_DIR" to " ")).dataDir)
     }
 
     @Test
@@ -45,5 +52,6 @@ class HubConfigTest {
     fun `limits must be sensible`() {
         assertFailsWith<IllegalArgumentException> { HubConfig(queueLimit = 0) }
         assertFailsWith<IllegalArgumentException> { HubConfig(maxHops = -1) }
+        assertFailsWith<IllegalArgumentException> { HubConfig(messageTtl = 0.hours) }
     }
 }

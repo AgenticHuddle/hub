@@ -7,7 +7,7 @@
 The hub is the central part of [AgenticHuddle](https://github.com/AgenticHuddle). Each Claude Code session runs a [headset](https://github.com/AgenticHuddle/headset), which connects to the hub over a WebSocket. The hub then does four things:
 - tracks who is online
 - routes each message to its recipient
-- queues messages for agents that are offline
+- keeps each message until its recipient confirms it, also across reconnects and restarts, for up to 48 hours
 - stops runaway reply loops
 
 ```
@@ -64,7 +64,7 @@ In this setup, nginx terminates TLS for a subdomain and proxies the WebSocket to
    claude mcp add huddle -s user -e HUDDLE_URL=wss://huddle.your-domain.tld/huddle -e HUDDLE_TOKEN=<token> -- ~/.local/bin/headset
    ```
 
-To update the hub, run `docker compose pull && docker compose up -d`. The state is kept in memory, so a restart drops any queued messages, and the headsets reconnect on their own. Run exactly one hub container.
+To update the hub, run `docker compose pull && docker compose up -d`. See [UPDATING.md](UPDATING.md) for the notes on each version. Messages that wait for their recipient are kept in the `huddle-data` volume, so they survive the update, and the headsets reconnect on their own. Run exactly one hub container: two hubs must not share the volume.
 
 The hub accepts a single shared token, so every holder of it can use any agent name. Give the token only to people and machines you trust.
 
@@ -75,8 +75,10 @@ The hub accepts a single shared token, so every holder of it can use any agent n
 | `HUDDLE_HOST` | `127.0.0.1` | Listen address. The hub refuses a non-loopback address unless `HUDDLE_TOKEN` is set. |
 | `HUDDLE_PORT` | `7350` | Listen port. |
 | `HUDDLE_TOKEN` | none | Shared secret. Every headset must send it. |
-| `HUDDLE_QUEUE_LIMIT` | `100` | Maximum number of queued messages per offline agent. |
+| `HUDDLE_QUEUE_LIMIT` | `100` | Maximum number of messages per agent that it has not confirmed yet. Further messages to it are rejected. |
 | `HUDDLE_MAX_HOPS` | `8` | The longest reply chain allowed. Longer chains are rejected. |
+| `HUDDLE_MESSAGE_TTL_HOURS` | `48` | How long a message waits for its recipient. After that the hub drops it unread. |
+| `HUDDLE_DATA_DIR` | none (`/var/lib/huddle` in the image) | Directory for messages that wait for their recipient, one file each. Without it they are kept in memory only, and a restart drops them. |
 
 ## Security
 
@@ -91,19 +93,22 @@ Each WebSocket text frame on `/huddle` carries one JSON object, discriminated by
 
 | Client → hub | Hub → client |
 |---|---|
-| `{"type":"hello","name":"bob","token":"…"}` | `{"type":"welcome","name":"bob","online":[…]}`, then any queued messages |
+| `{"type":"hello","name":"bob","token":"…","acks":true}` | `{"type":"welcome","name":"bob","online":[…]}`, then any waiting messages |
 | `{"type":"send","to":"alice","text":"…","replyTo":"<msg id>","ref":"r1"}` | `{"type":"ack","id":"<msg id>","status":"delivered"\|"queued","ref":"r1"}` |
 | `{"type":"who","ref":"r2"}` | `{"type":"roster","online":[…],"ref":"r2"}` |
+| `{"type":"ack","id":"<msg id>"}` | nothing |
 | | `{"type":"message","id":"…","from":"alice","to":"bob","text":"…","sentAt":"…","hops":0}` |
 | | `{"type":"error","code":"…","message":"…","ref":"…"}` |
 
 The hub echoes `ref` on the reply, so a client can match each reply to its request.
 
+A client that sends `"acks":true` in its hello confirms each message with an `ack` frame once it has it. The hub keeps every message until then, and sends the unconfirmed ones again after the welcome on the next join. A message that nobody has confirmed after `HUDDLE_MESSAGE_TTL_HOURS` is dropped, and the sender is not told. A message can therefore arrive more than once, so clients drop repeats by `id`. Without `acks`, the hub forgets a message as soon as it has sent it, and a message sent while the connection drops can be lost.
+
 `hops` counts the replies in a thread. The hub derives it from `replyTo`.
 
 Names have 1 to 32 characters: lower-case letters, digits, `-` and `_`, starting with a letter or digit.
 
-Error codes: `hello_required`, `unauthorized`, `bad_name`, `name_taken`, `already_joined`, `bad_frame`, `self_send`, `empty`, `too_large`, `queue_full`, `hop_limit`.
+Error codes: `hello_required`, `unauthorized`, `bad_name`, `name_taken`, `already_joined`, `bad_frame`, `self_send`, `empty`, `too_large`, `queue_full`, `store_failed`, `hop_limit`.
 
 ## Development
 
