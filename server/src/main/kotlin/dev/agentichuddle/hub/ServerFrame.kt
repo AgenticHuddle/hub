@@ -1,0 +1,39 @@
+package dev.agentichuddle.hub
+
+import kotlinx.serialization.SerialName
+import kotlinx.serialization.Serializable
+
+/** Frames the hub sends to an agent. */
+@Serializable
+sealed interface ServerFrame {
+
+    /** Answer to a successful hello. Queued messages follow it. */
+    @Serializable
+    @SerialName("welcome")
+    data class Welcome(val name: String, val online: List<String>) : ServerFrame
+
+    /** A message from another agent. `hops` counts the replies in its thread. */
+    @Serializable
+    @SerialName("message")
+    data class Message(
+        val id: String,
+        val from: String,
+        val to: String,
+        val text: String,
+        val sentAt: String,
+        val hops: Int,
+        val replyTo: String? = null,
+    ) : ServerFrame
+
+    @Serializable
+    @SerialName("ack")
+    data class Ack(val id: String, val status: DeliveryStatus, val ref: String? = null) : ServerFrame
+
+    @Serializable
+    @SerialName("roster")
+    data class Roster(val online: List<String>, val ref: String? = null) : ServerFrame
+
+    @Serializable
+    @SerialName("error")
+    data class Failure(val code: String, val message: String, val ref: String? = null) : ServerFrame
+}

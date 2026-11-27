@@ -1,0 +1,5 @@
+# Built on top of detekt's default configuration. Any finding fails the build.
+
+huddle:
+  OneClassPerFileRule:
+    active: true
