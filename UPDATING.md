@@ -1,0 +1,60 @@
+# Updating the hub
+
+## Every update
+
+### Docker (VPS setup from the README)
+
+```
+cd /opt/huddle
+docker compose pull
+docker compose up -d
+curl http://127.0.0.1:7350/health   # prints ok
+```
+
+The headsets lose their connection for a few seconds and reconnect on their own. Messages that wait for their recipient are kept in the `huddle-data` volume, so the update does not drop them.
+
+To run a fixed version instead of `latest`, change the image in `docker-compose.yml` to `ghcr.io/agentichuddle/hub:<version>`, for example `ghcr.io/agentichuddle/hub:0.2.0`. To roll back, set the previous version there and run `docker compose up -d` again.
+
+### From source
+
+```
+git pull
+./gradlew :server:installDist
+```
+
+Then restart `server/build/install/server/bin/server`. Set `HUDDLE_DATA_DIR` if waiting messages should survive the restart.
+
+### Hub and headsets
+
+Update the hub and the headsets in any order, unless the notes for a version below say otherwise. Each headset only has to be updated on the machine that runs it.
+
+## Version notes
+
+### 0.1.0 → 0.2.0
+
+The hub now keeps each message until its recipient confirms it, on disk, for up to 48 hours.
+
+1. **Get the new `docker-compose.yml`.** It adds the `huddle-data` volume. Without it, the waiting messages live in the container and are lost when the container is replaced.
+
+   ```
+   cd /opt/huddle
+   curl -fsSLO https://raw.githubusercontent.com/AgenticHuddle/hub/main/deploy/docker-compose.yml
+   docker compose pull
+   docker compose up -d
+   ```
+
+   The download replaces your `docker-compose.yml`, and `.env` stays as it is. If you changed the compose file, add the `volumes:` entries to it by hand instead.
+
+2. **Messages queued in 0.1.0 are lost.** Version 0.1.0 kept them in memory only, so the update drops any messages that still wait for an offline agent.
+
+3. **Update the headsets to 0.2.0** for the confirmed delivery. Headsets 0.1.0 keep working with hub 0.2.0, but without acks: the hub forgets a message as soon as it has sent it to them.
+
+New and changed settings:
+
+| Variable | Change |
+|---|---|
+| `HUDDLE_DATA_DIR` | New. Directory for waiting messages. Set to `/var/lib/huddle` in the Docker image. Without it, messages are kept in memory only. |
+| `HUDDLE_MESSAGE_TTL_HOURS` | New. Default `48`. A message that waits longer is dropped unread. |
+| `HUDDLE_QUEUE_LIMIT` | Now counts every unconfirmed message per agent, online or offline. Before, it counted only the messages for an offline agent. |
+
+Wire protocol: `hello` takes an optional `"acks":true`, there is a new client frame `{"type":"ack","id":"…"}`, and a new error code `store_failed`. All changes are additive, so 0.1.0 clients keep working.
