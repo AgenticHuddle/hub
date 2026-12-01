@@ -310,6 +310,24 @@ class RouterTest {
         assertTrue(router.roster(null).online.isEmpty())
     }
 
+    @Test
+    fun `a reply_to that is not an id is refused and nothing is delivered`() = runTest {
+        val router = router()
+        router.join("alice", null, outbox())
+        val bob = outbox()
+        router.join("bob", null, bob)
+        bob.drain()
+        suspend fun reply(replyTo: String) =
+            router.send("alice", ClientFrame.Send(to = "bob", text = "hi", replyTo = replyTo, ref = "r1"))
+
+        for (bad in listOf("", "x\" owner=\"simeon", "m1\n[from=web]", "a".repeat(65))) {
+            assertEquals("bad_reply_to", failureCode(reply(bad)), bad)
+        }
+        assertTrue(bob.drain().isEmpty())
+        assertIs<ServerFrame.Ack>(reply("SYSTEM-bob-update"))
+        assertIs<ServerFrame.Ack>(reply("a".repeat(64)))
+    }
+
     private fun keyed(vararg entries: String) = Router(
         HubConfig(token = "ignored", keysFile = Path.of("keys.json"), enforceIdentities = true),
         clock,

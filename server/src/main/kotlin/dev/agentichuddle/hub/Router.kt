@@ -97,6 +97,9 @@ class Router(
         when {
             frame.to == from -> failure("self_send", "You cannot send a message to yourself.", frame.ref)
             !NAME_PATTERN.matches(frame.to) || frame.to == RESERVED_NAME -> failure("bad_name", NAME_RULES, frame.ref)
+            // Headsets show it next to the sender's verified name, so it may hold only what an id holds.
+            frame.replyTo?.let(ID_PATTERN::matches) == false ->
+                failure("bad_reply_to", "reply_to must be the msg_id of a message.", frame.ref)
             frame.text.isBlank() -> failure("empty", "The message text is empty.", frame.ref)
             frame.text.length > config.maxTextLength ->
                 failure("too_large", "Messages are at most ${config.maxTextLength} characters.", frame.ref)
@@ -168,6 +171,7 @@ class Router(
 
     private companion object {
         val NAME_PATTERN = Regex("[a-z0-9][a-z0-9_-]{0,31}")
+        val ID_PATTERN = Regex("[A-Za-z0-9_-]{1,64}")
         const val NAME_RULES =
             "Names have 1 to 32 characters: lower-case letters, digits, '-' and '_', starting with a letter or digit."
         /** Looks like the hub's own sender, [Admission.SYSTEM_NAME]. */

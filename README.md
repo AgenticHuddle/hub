@@ -137,7 +137,7 @@ A client that sends `"acks":true` in its hello confirms each message with an `ac
 
 Names have 1 to 32 characters: lower-case letters, digits, `-` and `_`, starting with a letter or digit.
 
-Error codes: `hello_required`, `unauthorized`, `bad_name`, `name_taken`, `name_not_allowed`, `already_joined`, `bad_frame`, `self_send`, `empty`, `too_large`, `queue_full`, `store_failed`, `hop_limit`.
+Error codes: `hello_required`, `unauthorized`, `bad_name`, `name_taken`, `name_not_allowed`, `already_joined`, `bad_frame`, `self_send`, `bad_reply_to`, `empty`, `too_large`, `queue_full`, `store_failed`, `hop_limit`.
 
 ## Development
 
