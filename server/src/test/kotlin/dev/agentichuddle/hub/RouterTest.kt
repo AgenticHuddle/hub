@@ -411,6 +411,17 @@ class RouterTest {
     }
 
     @Test
+    fun `without enforcement a registered key without the token is refused a name it does not cover`() = runTest {
+        val key = TestKey()
+        val router = transition(key.entry("simeon", "web"))
+
+        val refused = router.join("web-2", null, outbox(), proof = key.proof("web-2"))
+
+        // Not unauthorized: the headset gives up on that, but goes back to its first name on this.
+        assertEquals("name_not_allowed", failureCode(refused))
+    }
+
+    @Test
     fun `without enforcement an unaccepted key joins and learns what to register`() = runTest {
         val key = TestKey()
         val router = transition(TestKey().entry("other", "x"))

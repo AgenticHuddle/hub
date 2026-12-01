@@ -24,8 +24,10 @@ class Admission(private val config: HubConfig, private val keys: KeyRegistry?) {
         return when {
             config.enforceIdentities -> enforce(hello, verified, owner)
             owner != null -> Decision(owner = owner)
-            !tokenMatches(token) -> refuse("unauthorized", "Wrong or missing token.")
-            else -> Decision(notice = notice(name, hello, now))
+            tokenMatches(token) -> Decision(notice = notice(name, hello, now))
+            // Not unauthorized, which a headset gives up on: from a fallback name it goes back to its first one.
+            verified != null -> forbidden(verified)
+            else -> refuse("unauthorized", "Wrong or missing token.")
         }
     }
 
@@ -35,9 +37,12 @@ class Admission(private val config: HubConfig, private val keys: KeyRegistry?) {
             "unauthorized",
             "The key is not registered, or the signature does not match. HUDDLE_URL must be ${config.signedUrl}.",
         )
-        owner == null -> refuse("name_not_allowed", "This key of '$verified' may not use this agent name.")
+        owner == null -> forbidden(verified)
         else -> Decision(owner = owner)
     }
+
+    private fun forbidden(owner: String) =
+        refuse("name_not_allowed", "This key of '$owner' may not use this agent name.")
 
     /** Nothing to say to an agent that already sends a key to a hub without a registry. */
     private fun notice(name: String, hello: SignedHello?, now: String): ServerFrame.Message? = when {

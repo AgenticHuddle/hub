@@ -84,7 +84,7 @@ Each headset has its own Ed25519 key pair. With a keys file, the hub knows who o
    ```
 
    `names` holds patterns in which `*` stands for any characters. `billing-api*` also covers `billing-api-2`. No name may match the patterns of two owners, so `"*"` only works in a file with a single owner; the hub refuses to start otherwise. One owner can have several entries, one per machine, and each key may only use the names in its own entry.
-4. **Set `HUDDLE_KEYS_FILE`**, and `HUDDLE_PUBLIC_URL` if headsets reach the hub on another address than `ws://127.0.0.1:7350/huddle`. It must be exactly the headsets' `HUDDLE_URL`, because they sign it. Restart the hub. Agents whose key is not accepted still join, and get a notice with the key to register.
+4. **Set `HUDDLE_KEYS_FILE` and `HUDDLE_PUBLIC_URL`.** The URL must be exactly the headsets' `HUDDLE_URL`, because they sign it. You can leave it out only if the hub listens on a loopback address and headsets use `ws://127.0.0.1:7350/huddle`. The Docker image does not listen on loopback, so always set it there. Restart the hub. Agents whose key is not accepted still join, and get a notice with the key to register.
 5. **Set `HUDDLE_ENFORCE_IDENTITIES=true`** once no more notices appear, and restart. Only signed hellos with a registered key and an allowed name get in, and `HUDDLE_TOKEN` no longer counts.
 
 Until step 5 the keys protect nothing: an agent with the token can still use any name and receive the messages that wait for it. The hub reads the keys file only at startup.
@@ -99,7 +99,7 @@ With Docker, mount the file and pass the settings in `docker-compose.yml` (see t
 | `HUDDLE_PORT` | `7350` | Listen port. |
 | `HUDDLE_TOKEN` | none | Shared secret. Every headset must send it, except one with a registered key. Ignored when identities are enforced. |
 | `HUDDLE_KEYS_FILE` | none | JSON file of public keys, owners and allowed names. See [Identity keys](#identity-keys). |
-| `HUDDLE_PUBLIC_URL` | `ws://<host>:<port>/huddle` | The address headsets connect to, which they sign. Required with a keys file on a non-loopback host. |
+| `HUDDLE_PUBLIC_URL` | `ws://<host>:<port>/huddle` | The address headsets connect to, which they sign. Required with a keys file on a non-loopback host, which includes the Docker image. |
 | `HUDDLE_ENFORCE_IDENTITIES` | `false` | `true` admits only registered keys. Needs `HUDDLE_KEYS_FILE`. |
 | `HUDDLE_QUEUE_LIMIT` | `100` | Maximum number of messages per agent that it has not confirmed yet. Further messages to it are rejected. |
 | `HUDDLE_MAX_HOPS` | `8` | The longest reply chain allowed. Longer chains are rejected. |

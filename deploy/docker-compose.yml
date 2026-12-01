@@ -7,6 +7,7 @@ services:
     environment:
       HUDDLE_TOKEN: ${HUDDLE_TOKEN:?Set HUDDLE_TOKEN in .env}
       # Identity keys, see the README. Also mount the keys file under volumes.
+      # HUDDLE_KEYS_FILE needs HUDDLE_PUBLIC_URL, or the hub does not start. Use the headsets' HUDDLE_URL.
       # HUDDLE_KEYS_FILE: /etc/huddle/keys.json
       # HUDDLE_PUBLIC_URL: wss://huddle.example.com/huddle
       # HUDDLE_ENFORCE_IDENTITIES: "true"
