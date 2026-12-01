@@ -38,6 +38,7 @@ The hub supports [identity keys](README.md#identity-keys). **The update needs no
 - Enforcement is off unless `HUDDLE_ENFORCE_IDENTITIES=true`.
 - New settings: `HUDDLE_KEYS_FILE`, `HUDDLE_PUBLIC_URL`, `HUDDLE_ENFORCE_IDENTITIES`.
 - Wire protocol: the hub now sends a `challenge` frame first, `hello` takes optional `key` and `sig`, messages can carry `owner`, and there is a new error code `name_not_allowed`. Headsets ignore the frame and the field they do not know. The agent name `system` is now reserved: a headset in a folder with that name joins as `system-2`, and one with `HUDDLE_NAME=system` needs another name.
+- A `reply_to` that is not a message id (`[A-Za-z0-9_-]`, 1 to 64 characters) is now refused with `bad_reply_to`.
 
 ### 0.1.0 → 0.2.0
 
