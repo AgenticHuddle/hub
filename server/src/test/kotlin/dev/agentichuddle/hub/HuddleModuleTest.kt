@@ -12,10 +12,12 @@ import io.ktor.websocket.Frame
 import io.ktor.websocket.close
 import io.ktor.websocket.readText
 import kotlinx.coroutines.channels.ClosedReceiveChannelException
+import java.nio.file.Path
 import kotlin.test.Test
 import kotlin.test.assertEquals
 import kotlin.test.assertFailsWith
 import kotlin.test.assertIs
+import kotlin.test.assertNotEquals
 
 class HuddleModuleTest {
 
@@ -31,10 +33,18 @@ class HuddleModuleTest {
         return huddleJson.decodeFromString(ServerFrame.serializer(), (frame as Frame.Text).readText())
     }
 
-    private suspend fun HttpClient.join(name: String, acks: Boolean = false): DefaultClientWebSocketSession {
+    /** Opens a socket and takes the challenge that the hub sends on every connection. */
+    private suspend fun HttpClient.connect(): DefaultClientWebSocketSession {
         val session = webSocketSession("/huddle")
+        assertIs<ServerFrame.Challenge>(session.next())
+        return session
+    }
+
+    private suspend fun HttpClient.join(name: String, acks: Boolean = false): DefaultClientWebSocketSession {
+        val session = connect()
         session.sendRaw("""{"type":"hello","name":"$name","acks":$acks}""")
         assertIs<ServerFrame.Welcome>(session.next())
+        assertEquals("SYSTEM", (session.next() as ServerFrame.Message).from)
         return session
     }
 
@@ -109,7 +119,7 @@ class HuddleModuleTest {
 
     @Test
     fun `a connection that does not start with hello is rejected and closed`() = testApplication {
-        val session = wsClient().webSocketSession("/huddle")
+        val session = wsClient().connect()
 
         session.sendRaw("""{"type":"who"}""")
 
@@ -119,7 +129,7 @@ class HuddleModuleTest {
 
     @Test
     fun `a wrong token is rejected`() = testApplication {
-        val session = wsClient(HubConfig(token = "secret")).webSocketSession("/huddle")
+        val session = wsClient(HubConfig(token = "secret")).connect()
 
         session.sendRaw("""{"type":"hello","name":"alice","token":"nope"}""")
 
@@ -156,5 +166,27 @@ class HuddleModuleTest {
         } while ("alice" in online)
 
         client.join("alice")
+    }
+
+    @Test
+    fun `the hub challenges first and welcomes only a hello signed for that challenge`() = testApplication {
+        val key = TestKey()
+        val config = HubConfig(keysFile = Path.of("keys.json"), enforceIdentities = true)
+        application { huddleModule(Router(config, keys = KeyRegistry.parse("[${key.entry("simeon", "bob")}]"))) }
+        val client = createClient { install(WebSockets) }
+        suspend fun DefaultClientWebSocketSession.hello(nonce: String) =
+            sendRaw("""{"type":"hello","name":"bob","key":"${key.public}","sig":"${key.sign(nonce, "bob")}"}""")
+
+        val first = client.webSocketSession("/huddle")
+        val challenge = first.next() as ServerFrame.Challenge
+        first.hello(challenge.nonce)
+        val welcome = first.next()
+        val replay = client.webSocketSession("/huddle")
+        val other = replay.next() as ServerFrame.Challenge
+        replay.hello(challenge.nonce)
+
+        assertIs<ServerFrame.Welcome>(welcome)
+        assertNotEquals(challenge.nonce, other.nonce)
+        assertEquals("unauthorized", (replay.next() as ServerFrame.Failure).code)
     }
 }

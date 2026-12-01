@@ -7,6 +7,11 @@ import kotlinx.serialization.Serializable
 @Serializable
 sealed interface ServerFrame {
 
+    /** First frame on every connection: a headset with a key signs [nonce] in its hello. */
+    @Serializable
+    @SerialName("challenge")
+    data class Challenge(val nonce: String) : ServerFrame
+
     /** Answer to a successful hello. Queued messages follow it. */
     @Serializable
     @SerialName("welcome")
@@ -23,6 +28,8 @@ sealed interface ServerFrame {
         val sentAt: String,
         val hops: Int,
         val replyTo: String? = null,
+        /** Who the sender's key belongs to, if the hub verified it. */
+        val owner: String? = null,
     ) : ServerFrame
 
     @Serializable

@@ -13,7 +13,14 @@ sealed interface ClientFrame {
      */
     @Serializable
     @SerialName("hello")
-    data class Hello(val name: String, val token: String? = null, val acks: Boolean = false) : ClientFrame
+    data class Hello(
+        val name: String,
+        val token: String? = null,
+        val acks: Boolean = false,
+        /** Public key and signature that answer the [ServerFrame.Challenge]. */
+        val key: String? = null,
+        val sig: String? = null,
+    ) : ClientFrame
 
     @Serializable
     @SerialName("send")

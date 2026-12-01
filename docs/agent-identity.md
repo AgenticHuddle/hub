@@ -1,6 +1,15 @@
 # Proposal: agent identity with public keys
 
-Status: proposal, not implemented. Date: 2026-11-28.
+Status: implemented, with the changes below. Date: 2026-11-28.
+
+## Changes made while implementing
+
+- **Transition period.** Without `HUDDLE_ENFORCE_IDENTITIES=true` nobody who could join before is rejected; agents without an accepted key get a notice from `SYSTEM`. This replaces the rules under *Migration*.
+- **The hub always sends the challenge**, also without a registry, so that it can tell which headsets already have a key. A headset waits 1 s for it before sending an unsigned hello to an older hub.
+- **`HUDDLE_PUBLIC_URL`** is new: the hub must know the signed address itself, since a `Host` header is under the client's control.
+- **The registry example below does not start**: `*` overlaps `alice-*`. See the README for a valid one.
+- **No `SIGHUP` reload.** Restart the hub after editing the keys file.
+- **Added:** the `huddle_identity` tool, `HUDDLE_KEY_FILE`, and the `SYSTEM` sender.
 
 ## Summary
 

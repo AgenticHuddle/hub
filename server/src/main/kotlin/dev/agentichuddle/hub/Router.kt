@@ -5,7 +5,6 @@ import kotlinx.coroutines.sync.Mutex
 import kotlinx.coroutines.sync.withLock
 import org.slf4j.LoggerFactory
 import java.io.IOException
-import java.security.MessageDigest
 import java.time.Clock
 import java.util.UUID
 
@@ -21,10 +20,16 @@ class Router(
     private val config: HubConfig,
     private val clock: Clock = Clock.systemUTC(),
     store: MessageStore = MemoryOnlyStore,
+    keys: KeyRegistry? = null,
     private val newId: () -> String = { UUID.randomUUID().toString() },
 ) {
 
-    private class Connection(val outbox: SendChannel<ServerFrame>, val acks: Boolean)
+    private class Connection(val outbox: SendChannel<ServerFrame>, val acks: Boolean, val owner: String?)
+
+    private val admission = Admission(config, keys)
+
+    /** Whether the signed hellos are checked against this address; see [HubConfig.signedUrl]. */
+    val signedUrl: String get() = config.signedUrl
 
     private val mutex = Mutex()
     private val online = mutableMapOf<String, Connection>()
@@ -37,24 +42,33 @@ class Router(
     }
 
     /**
-     * Registers [name]. On success puts a welcome and then every waiting message into [outbox] and
-     * returns null; otherwise returns the reason and registers nothing. With [acks] the messages keep
-     * waiting until the agent confirms them, and come again on its next join if it does not.
+     * Registers [name] if [Admission] lets it in. On success puts a welcome, a notice from the hub if it has
+     * one, and then every waiting message into [outbox] and returns null; otherwise returns the reason and
+     * registers nothing. With [acks] the messages keep waiting until the agent confirms them, and come again
+     * on its next join if it does not.
      */
     suspend fun join(
         name: String,
         token: String?,
         outbox: SendChannel<ServerFrame>,
         acks: Boolean = false,
+        proof: SignedHello? = null,
     ): ServerFrame.Failure? = mutex.withLock {
+        val decision = admission.decide(name, token, proof, clock.instant().toString())
         when {
-            !tokenMatches(token) -> failure("unauthorized", "Wrong or missing token.")
+            // Authentication first, then the name's form, so that a bad name is not reported as a forbidden one.
+            decision.refusal?.code == "unauthorized" -> decision.refusal
             !NAME_PATTERN.matches(name) -> failure("bad_name", NAME_RULES)
+            decision.refusal != null -> decision.refusal
+            // name_taken, not bad_name: a headset in a folder called "system" then moves on to "system-2".
+            name == RESERVED_NAME -> failure("name_taken", "'$name' is reserved for the hub.")
             name in online -> failure("name_taken", "Another agent is already connected as '$name'.")
             else -> {
                 waiting.expire()
-                online[name] = Connection(outbox, acks)
+                online[name] = Connection(outbox, acks, decision.owner)
+                logJoin(name, decision.owner, proof?.key)
                 outbox.trySend(ServerFrame.Welcome(name, online.keys.sorted()))
+                decision.notice?.let { outbox.trySend(it) }
                 val messages = waiting.of(name)
                 messages.forEach { outbox.trySend(it) }
                 if (!acks) messages.forEach { waiting.remove(it) }
@@ -82,7 +96,7 @@ class Router(
         val hops = frame.replyTo?.let { (ledger.hopsOf(it) ?: 0) + 1 } ?: 0
         when {
             frame.to == from -> failure("self_send", "You cannot send a message to yourself.", frame.ref)
-            !NAME_PATTERN.matches(frame.to) -> failure("bad_name", NAME_RULES, frame.ref)
+            !NAME_PATTERN.matches(frame.to) || frame.to == RESERVED_NAME -> failure("bad_name", NAME_RULES, frame.ref)
             frame.text.isBlank() -> failure("empty", "The message text is empty.", frame.ref)
             frame.text.length > config.maxTextLength ->
                 failure("too_large", "Messages are at most ${config.maxTextLength} characters.", frame.ref)
@@ -100,6 +114,16 @@ class Router(
         ServerFrame.Roster(online.keys.sorted(), ref)
     }
 
+    // The key of an unverified join is only a claim. Only well-formed keys reach the log.
+    private fun logJoin(name: String, owner: String?, key: String?) {
+        val shown = key?.takeIf(KEY_FORM::matches) ?: "none"
+        if (owner != null) {
+            log.info("{} joined with a registered key of {}: {}", name, owner, shown)
+        } else {
+            log.info("{} joined UNVERIFIED, claimed key: {}", name, shown)
+        }
+    }
+
     private suspend fun deliver(from: String, frame: ClientFrame.Send, hops: Int): ServerFrame {
         val message = ServerFrame.Message(
             id = newId(),
@@ -109,6 +133,7 @@ class Router(
             sentAt = clock.instant().toString(),
             hops = hops,
             replyTo = frame.replyTo,
+            owner = online[from]?.owner,
         )
         val target = online[frame.to]
         // An agent without acks has the message once it is in its outbox, so only the others need a copy.
@@ -138,10 +163,6 @@ class Router(
         }
     }
 
-    private fun tokenMatches(token: String?): Boolean {
-        val expected = config.token ?: return true
-        return token != null && MessageDigest.isEqual(expected.toByteArray(), token.toByteArray())
-    }
 
     private fun failure(code: String, message: String, ref: String? = null) = ServerFrame.Failure(code, message, ref)
 
@@ -149,6 +170,9 @@ class Router(
         val NAME_PATTERN = Regex("[a-z0-9][a-z0-9_-]{0,31}")
         const val NAME_RULES =
             "Names have 1 to 32 characters: lower-case letters, digits, '-' and '_', starting with a letter or digit."
+        /** Looks like the hub's own sender, [Admission.SYSTEM_NAME]. */
+        const val RESERVED_NAME = "system"
+        val KEY_FORM = Regex("ed25519:[A-Za-z0-9+/]{43}=")
         const val LEDGER_CAPACITY = 10_000
         val log = LoggerFactory.getLogger(Router::class.java)
     }

@@ -28,7 +28,11 @@ class RouterTest {
 
     private fun outbox() = Channel<ServerFrame>(Channel.UNLIMITED)
 
-    private fun Channel<ServerFrame>.drain(): List<ServerFrame> = generateSequence { tryReceive().getOrNull() }.toList()
+    private fun Channel<ServerFrame>.drainAll(): List<ServerFrame> =
+        generateSequence { tryReceive().getOrNull() }.toList()
+
+    private fun Channel<ServerFrame>.drain(): List<ServerFrame> =
+        drainAll().filterNot { it is ServerFrame.Message && it.from == "SYSTEM" }
 
     private fun failureCode(frame: ServerFrame?): String? = (frame as? ServerFrame.Failure)?.code
 
@@ -304,5 +308,159 @@ class RouterTest {
         assertEquals("r9", router.roster("r9").ref)
         router.leave("alice", fresh)
         assertTrue(router.roster(null).online.isEmpty())
+    }
+
+    private fun keyed(vararg entries: String) = Router(
+        HubConfig(token = "ignored", keysFile = Path.of("keys.json"), enforceIdentities = true),
+        clock,
+        keys = KeyRegistry.parse(entries.joinToString(",", "[", "]")),
+    ) { "m${++nextId}" }
+
+    @Test
+    fun `with keys a join needs a valid signature and an allowed name, and the token counts for nothing`() = runTest {
+        val key = TestKey()
+        val router = keyed(key.entry("simeon", "web*"))
+        suspend fun join(name: String, proof: SignedHello?) =
+            failureCode(router.join(name, "ignored", outbox(), proof = proof))
+
+        assertEquals("unauthorized", join("web", null))
+        assertEquals("unauthorized", join("web", TestKey().proof("web")))
+        assertEquals("name_not_allowed", join("billing", key.proof("billing")))
+        assertEquals("bad_name", join("Web", key.proof("Web")))
+        assertEquals("unauthorized", join("Web", null))
+        assertNull(join("web", key.proof("web")))
+        assertEquals("name_taken", join("web", key.proof("web")))
+    }
+
+    @Test
+    fun `another owner cannot take an offline agent's name or its waiting messages`() = runTest {
+        val alice = TestKey()
+        val mallory = TestKey()
+        val router = keyed(alice.entry("alice", "billing"), mallory.entry("mallory", "mallory"))
+        router.send("mallory", ClientFrame.Send(to = "billing", text = "secret"))
+        val stolen = outbox()
+
+        val refused = router.join("billing", null, stolen, proof = mallory.proof("billing"))
+
+        assertEquals("name_not_allowed", failureCode(refused))
+        assertTrue(stolen.drain().isEmpty())
+    }
+
+    @Test
+    fun `a message carries the owner of its sender`() = runTest {
+        val key = TestKey()
+        val router = keyed(key.entry("simeon", "*"))
+        router.join("alice", null, outbox(), proof = key.proof("alice"))
+
+        router.send("alice", ClientFrame.Send(to = "bob", text = "hi"))
+        val bob = outbox()
+        router.join("bob", null, bob, proof = key.proof("bob"))
+
+        assertEquals("simeon", bob.drain().filterIsInstance<ServerFrame.Message>().single().owner)
+    }
+
+    private fun Channel<ServerFrame>.notices(): List<String> =
+        drainAll().filterIsInstance<ServerFrame.Message>().filter { it.from == "SYSTEM" }.map { it.text }
+
+    private fun transition(vararg entries: String, token: String? = "secret") = Router(
+        HubConfig(token = token, keysFile = Path.of("keys.json")),
+        clock,
+        keys = KeyRegistry.parse(entries.joinToString(",", "[", "]")),
+    ) { "m${++nextId}" }
+
+    @Test
+    fun `without enforcement an unsigned join works as before and is told to update`() = runTest {
+        val router = router()
+        val bob = outbox()
+        router.send("alice", ClientFrame.Send(to = "bob", text = "waiting"))
+
+        assertNull(router.join("bob", null, bob, acks = true))
+
+        val (welcome, notice, waiting) = bob.drainAll()
+        assertIs<ServerFrame.Welcome>(welcome)
+        assertEquals("SYSTEM", (notice as ServerFrame.Message).from)
+        assertTrue("update the headset" in notice.text, notice.text)
+        assertEquals("waiting", (waiting as ServerFrame.Message).text)
+    }
+
+    @Test
+    fun `a notice keeps its id across reconnects so a headset shows it once`() = runTest {
+        val router = router()
+        val first = outbox()
+        router.join("bob", null, first)
+        router.leave("bob", first)
+        val second = outbox()
+        router.join("bob", null, second)
+
+        val ids = listOf(first, second).map { it.drainAll().filterIsInstance<ServerFrame.Message>().single().id }
+
+        assertEquals(ids[0], ids[1])
+    }
+
+    @Test
+    fun `without enforcement the token still guards unsigned and unregistered joins`() = runTest {
+        val registered = TestKey()
+        val unknown = TestKey()
+        val router = transition(registered.entry("simeon", "web*"))
+
+        assertEquals("unauthorized", failureCode(router.join("old", null, outbox())))
+        assertEquals("unauthorized", failureCode(router.join("new", "no", outbox(), proof = unknown.proof("new"))))
+        assertNull(router.join("old", "secret", outbox()))
+        assertNull(router.join("new", "secret", outbox(), proof = unknown.proof("new")))
+        assertNull(router.join("web", null, outbox(), proof = registered.proof("web")))
+    }
+
+    @Test
+    fun `without enforcement an unaccepted key joins and learns what to register`() = runTest {
+        val key = TestKey()
+        val router = transition(TestKey().entry("other", "x"))
+        val bob = outbox()
+
+        router.join("bob", "secret", bob, proof = key.proof("bob"))
+
+        val notice = bob.notices().single()
+        assertTrue(key.public in notice && TestKey.URL in notice, notice)
+    }
+
+    @Test
+    fun `a registered key gets no notice and puts its owner on messages`() = runTest {
+        val key = TestKey()
+        val router = transition(key.entry("simeon", "alice"))
+        val alice = outbox()
+        router.join("alice", null, alice, proof = key.proof("alice"))
+
+        router.send("alice", ClientFrame.Send(to = "bob", text = "hi"))
+        val bob = outbox()
+        router.join("bob", "secret", bob)
+
+        assertTrue(alice.notices().isEmpty())
+        val message = bob.drainAll().filterIsInstance<ServerFrame.Message>().single { it.from == "alice" }
+        assertEquals("simeon", message.owner)
+    }
+
+    @Test
+    fun `a hub without a registry does not nag a headset that already has a key`() = runTest {
+        val bob = outbox()
+
+        router().join("bob", null, bob, proof = TestKey().proof("bob"))
+
+        assertTrue(bob.notices().isEmpty())
+    }
+
+    @Test
+    fun `nobody can join or write to SYSTEM`() = runTest {
+        val router = router()
+
+        assertEquals("bad_name", failureCode(router.join("SYSTEM", null, outbox())))
+        assertEquals("bad_name", failureCode(router.send("bob", ClientFrame.Send("SYSTEM", "ok"))))
+    }
+
+    @Test
+    fun `system is reserved and a headset is told to try its next name`() = runTest {
+        val router = router()
+
+        assertEquals("name_taken", failureCode(router.join("system", null, outbox())))
+        assertNull(router.join("system-2", null, outbox()))
+        assertEquals("bad_name", failureCode(router.send("bob", ClientFrame.Send("system", "hi"))))
     }
 }

@@ -4,7 +4,9 @@ import java.nio.file.Path
 import kotlin.test.Test
 import kotlin.test.assertEquals
 import kotlin.test.assertFailsWith
+import kotlin.test.assertFalse
 import kotlin.test.assertNull
+import kotlin.test.assertTrue
 import kotlin.time.Duration.Companion.hours
 
 class HubConfigTest {
@@ -53,5 +55,50 @@ class HubConfigTest {
         assertFailsWith<IllegalArgumentException> { HubConfig(queueLimit = 0) }
         assertFailsWith<IllegalArgumentException> { HubConfig(maxHops = -1) }
         assertFailsWith<IllegalArgumentException> { HubConfig(messageTtl = 0.hours) }
+    }
+
+    @Test
+    fun `enforced identities allow a non-loopback host without a token`() {
+        val env = mapOf(
+            "HUDDLE_HOST" to "0.0.0.0",
+            "HUDDLE_KEYS_FILE" to "keys.json",
+            "HUDDLE_ENFORCE_IDENTITIES" to "TRUE",
+        )
+        assertFailsWith<IllegalArgumentException> { HubConfig.fromEnvironment(env) }
+
+        val config = HubConfig.fromEnvironment(env + ("HUDDLE_PUBLIC_URL" to " wss://huddle.example.com/huddle "))
+
+        assertTrue(config.enforceIdentities)
+        assertEquals(Path.of("keys.json"), config.keysFile)
+        assertEquals("wss://huddle.example.com/huddle", config.signedUrl)
+    }
+
+    @Test
+    fun `the signed url defaults to the loopback address and blank settings count as none`() {
+        val env = mapOf("HUDDLE_KEYS_FILE" to " ", "HUDDLE_PUBLIC_URL" to " ")
+
+        assertNull(HubConfig.fromEnvironment(env).keysFile)
+        assertEquals("ws://127.0.0.1:7350/huddle", HubConfig.fromEnvironment(env).signedUrl)
+        assertEquals("ws://[::1]:9000/huddle", HubConfig(host = "::1", port = 9000).signedUrl)
+    }
+
+    @Test
+    fun `identities are enforced only when asked, and need a keys file`() {
+        val keys = mapOf("HUDDLE_KEYS_FILE" to "keys.json")
+
+        assertFalse(HubConfig.fromEnvironment(keys).enforceIdentities)
+        listOf("false", " ").forEach {
+            assertFalse(HubConfig.fromEnvironment(keys + ("HUDDLE_ENFORCE_IDENTITIES" to it)).enforceIdentities)
+        }
+        listOf("1", "yes", "\"true\"").forEach {
+            assertFailsWith<IllegalArgumentException>(it) {
+                HubConfig.fromEnvironment(keys + ("HUDDLE_ENFORCE_IDENTITIES" to it))
+            }
+        }
+        assertFailsWith<IllegalArgumentException> { HubConfig(enforceIdentities = true) }
+        // Without enforcement unsigned agents still get in, so an exposed hub still needs the token.
+        assertFailsWith<IllegalArgumentException> {
+            HubConfig(host = "0.0.0.0", keysFile = Path.of("keys.json"), publicUrl = "wss://h/huddle")
+        }
     }
 }

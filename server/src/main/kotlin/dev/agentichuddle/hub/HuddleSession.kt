@@ -13,12 +13,16 @@ import kotlinx.coroutines.launch
 import kotlinx.coroutines.withContext
 import kotlinx.coroutines.withTimeoutOrNull
 import org.slf4j.LoggerFactory
+import java.security.SecureRandom
+import java.util.Base64
 import kotlin.time.Duration.Companion.seconds
 
-/** One agent's WebSocket connection: hello first, then requests until the socket closes. */
+/** One agent's WebSocket connection: challenge, hello, then requests until the socket closes. */
 class HuddleSession(private val socket: WebSocketSession, private val router: Router) {
 
     suspend fun run() {
+        val nonce = newNonce()
+        socket.send(Frame.Text(encodeServerFrame(ServerFrame.Challenge(nonce))))
         val hello = withTimeoutOrNull(HELLO_TIMEOUT) { nextFrame() }
         if (hello !is ClientFrame.Hello) {
             reject(ServerFrame.Failure("hello_required", """Send {"type":"hello","name":"<your name>"} first."""))
@@ -26,11 +30,11 @@ class HuddleSession(private val socket: WebSocketSession, private val router: Ro
         }
         // Unlimited: a stalled socket is closed by the WebSocket ping timeout, which ends this session.
         val outbox = Channel<ServerFrame>(Channel.UNLIMITED)
-        router.join(hello.name, hello.token, outbox, hello.acks)?.let {
+        val proof = if (hello.key != null && hello.sig != null) SignedHello(hello.key, hello.sig, nonce) else null
+        router.join(hello.name, hello.token, outbox, hello.acks, proof)?.let {
             reject(it)
             return
         }
-        log.info("{} joined", hello.name)
         coroutineScope {
             launch {
                 runCatching { for (frame in outbox) socket.send(Frame.Text(encodeServerFrame(frame))) }
@@ -62,6 +66,9 @@ class HuddleSession(private val socket: WebSocketSession, private val router: Ro
         }
     }
 
+    private fun newNonce(): String =
+        Base64.getEncoder().encodeToString(ByteArray(NONCE_BYTES).also(random::nextBytes))
+
     private suspend fun nextFrame(): ClientFrame? {
         for (frame in socket.incoming) {
             if (frame is Frame.Text) return decodeClientFrame(frame.readText())
@@ -79,6 +86,8 @@ class HuddleSession(private val socket: WebSocketSession, private val router: Ro
 
     private companion object {
         val HELLO_TIMEOUT = 10.seconds
+        const val NONCE_BYTES = 32
+        val random = SecureRandom()
         val log = LoggerFactory.getLogger(HuddleSession::class.java)
     }
 }

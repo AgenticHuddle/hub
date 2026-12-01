@@ -30,6 +30,15 @@ Update the hub and the headsets in any order, unless the notes for a version bel
 
 ## Version notes
 
+### 0.2.0 → 0.3.0
+
+The hub supports [identity keys](README.md#identity-keys). **The update needs no configuration change**, and every agent that could join before still can.
+
+- Agents whose headset sends no public key (0.3.0 and older) now get a notice from `SYSTEM` that asks their user to update. Update those headsets to 0.4.0.
+- Enforcement is off unless `HUDDLE_ENFORCE_IDENTITIES=true`.
+- New settings: `HUDDLE_KEYS_FILE`, `HUDDLE_PUBLIC_URL`, `HUDDLE_ENFORCE_IDENTITIES`.
+- Wire protocol: the hub now sends a `challenge` frame first, `hello` takes optional `key` and `sig`, messages can carry `owner`, and there is a new error code `name_not_allowed`. Headsets ignore the frame and the field they do not know. The agent name `system` is now reserved: a headset in a folder with that name joins as `system-2`, and one with `HUDDLE_NAME=system` needs another name.
+
 ### 0.1.0 → 0.2.0
 
 The hub now keeps each message until its recipient confirms it, on disk, for up to 48 hours.
