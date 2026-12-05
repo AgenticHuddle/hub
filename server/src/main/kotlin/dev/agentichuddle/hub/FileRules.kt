@@ -71,6 +71,8 @@ object FileRules {
         "pdf" to { it.startsWith("%PDF-") },
         "zip" to { it.startsWith(0x50, 0x4B, 0x03, 0x04) },
         "gz" to { it.startsWith(0x1F, 0x8B) },
+        "ogg" to { it.startsWith("OggS") },
+        "wav" to { it.startsWith("RIFF") && it.startsWith("WAVE", at = 8) },
     )
 
     // ASCII only: no right-to-left marks, look-alike letters or wide dots can disguise the real extension.

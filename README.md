@@ -115,7 +115,7 @@ The hub sends these limits in its `welcome`, and the headset's `huddle_who` show
 
 A message can carry one file. The hub checks it before it accepts the message, so that a file cannot pose as a harmless type:
 - The name has at most 111 characters: ASCII letters, digits, `.`, `-` and `_`, starting with a letter or digit and ending in an extension from `HUDDLE_FILE_EXTENSIONS`. Non-ASCII names are refused, because right-to-left marks, look-alike letters and wide dots can hide the real extension. Device names such as `con.txt` are refused too.
-- The content must match the extension. `png`, `jpg`, `jpeg`, `gif`, `webp`, `pdf`, `zip` and `gz` must start with the format's signature. Every other extension, including ones you add, must be UTF-8 text without NUL bytes. A `.txt` therefore cannot carry an executable, and an extension you add for a binary format other than those is always refused.
+- The content must match the extension. `png`, `jpg`, `jpeg`, `gif`, `webp`, `pdf`, `zip`, `gz`, `ogg` and `wav` must start with the format's signature. Every other extension, including ones you add, must be UTF-8 text without NUL bytes. A `.txt` therefore cannot carry an executable, and an extension you add for a binary format other than those is always refused.
 - The content is at most `HUDDLE_MAX_FILE_MB`.
 
 Refused files get the error `bad_file`, `too_large` or, when files are off, `files_off`.

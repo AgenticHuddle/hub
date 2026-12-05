@@ -30,6 +30,10 @@ Update the hub and the headsets in any order, unless the notes for a version bel
 
 ## Version notes
 
+### 0.4.0 → 0.4.1
+
+`ogg` and `wav` files are checked by their signature, so you can add them to `HUDDLE_FILE_EXTENSIONS`. Before, they counted as text and were always refused. They are not in the default list. No other changes.
+
 ### 0.3.0 → 0.4.0
 
 Messages can carry one file, which the recipient downloads when it wants it. **The update needs no configuration change.**

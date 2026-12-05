@@ -21,6 +21,20 @@ class FileRulesTest {
     }
 
     @Test
+    fun `ogg and wav audio pass only with their own signature`() {
+        val audio = HubConfig(fileExtensions = setOf("ogg", "wav"))
+        val ogg = "OggS".toByteArray() + ByteArray(16)
+        val wav = "RIFF".toByteArray() + ByteArray(4) + "WAVEfmt ".toByteArray() + ByteArray(8)
+        val webp = "RIFF".toByteArray() + ByteArray(4) + "WEBPVP8 ".toByteArray()
+
+        assertNull(code("voice.ogg", ogg, audio))
+        assertNull(code("voice.wav", wav, audio))
+        assertEquals("bad_file", code("voice.wav", webp, audio))
+        assertEquals("bad_file", code("voice.ogg", wav, audio))
+        assertEquals("bad_file", code("voice.ogg", exe, audio))
+    }
+
+    @Test
     fun `content that does not match the extension is refused`() {
         assertEquals("bad_file", code("photo.png", exe))
         assertEquals("bad_file", code("readme.txt", exe))
