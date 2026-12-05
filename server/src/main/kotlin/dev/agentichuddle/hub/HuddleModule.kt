@@ -11,14 +11,15 @@ import kotlin.time.Duration.Companion.seconds
 
 private val PING_PERIOD = 15.seconds
 private val PING_TIMEOUT = 30.seconds
-private const val MAX_FRAME_BYTES = 64L * 1024
 
 /** `GET /health` and the agents' WebSocket endpoint `/huddle`. */
 fun Application.huddleModule(router: Router) {
     install(WebSockets) {
         pingPeriodMillis = PING_PERIOD.inWholeMilliseconds
         timeoutMillis = PING_TIMEOUT.inWholeMilliseconds
-        maxFrameSize = MAX_FRAME_BYTES
+        // ponytail: a file goes in one frame, which on a slow link can outlast the ping timeout and drop the
+        // connection; stream files over a separate endpoint if large files on slow links matter.
+        maxFrameSize = router.maxFrameBytes
     }
     routing {
         get("/health") { call.respondText("ok") }

@@ -1,12 +1,17 @@
 package dev.agentichuddle.hub
 
+import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.channels.SendChannel
 import kotlinx.coroutines.sync.Mutex
 import kotlinx.coroutines.sync.withLock
+import kotlinx.coroutines.withContext
 import org.slf4j.LoggerFactory
 import java.io.IOException
+import java.nio.file.Files
 import java.time.Clock
+import java.util.Base64
 import java.util.UUID
+import kotlin.time.toJavaDuration
 
 /**
  * Who is online and where their messages go. Knows nothing about WebSockets: every agent is an outbox
@@ -15,12 +20,16 @@ import java.util.UUID
  * A message waits in the hub, and in [MessageStore], until its recipient confirms it with [ack]. A message to an
  * agent that joined without acks counts as confirmed once it is in that agent's outbox. A message that is
  * still waiting after [HubConfig.messageTtl] is dropped.
+ *
+ * A message names its file; the content waits in [spool], whether or not the message was confirmed, until the
+ * recipient [fetch]es it, as often as it likes, until the same TTL ends.
  */
 class Router(
     private val config: HubConfig,
     private val clock: Clock = Clock.systemUTC(),
     store: MessageStore = MemoryOnlyStore,
     keys: KeyRegistry? = null,
+    private val spool: FileSpool = FileSpool(Files.createTempDirectory("huddle-files")),
     private val newId: () -> String = { UUID.randomUUID().toString() },
 ) {
 
@@ -31,14 +40,18 @@ class Router(
     /** Whether the signed hellos are checked against this address; see [HubConfig.signedUrl]. */
     val signedUrl: String get() = config.signedUrl
 
+    val maxFrameBytes: Long get() = config.maxFrameBytes
+
     private val mutex = Mutex()
     private val online = mutableMapOf<String, Connection>()
 
     private val waiting = WaitingMessages(store, clock, config.messageTtl)
     private val ledger = HopLedger(LEDGER_CAPACITY)
+    private val fileTtl = config.messageTtl.toJavaDuration()
 
     init {
         waiting.load().forEach { ledger.record(it.id, it.hops) }
+        spool.expire(clock.instant().minus(fileTtl))
     }
 
     /**
@@ -67,7 +80,7 @@ class Router(
                 waiting.expire()
                 online[name] = Connection(outbox, acks, decision.owner)
                 logJoin(name, decision.owner, proof?.key)
-                outbox.trySend(ServerFrame.Welcome(name, online.keys.sorted()))
+                outbox.trySend(ServerFrame.Welcome(name, online.keys.sorted(), config.limits))
                 decision.notice?.let { outbox.trySend(it) }
                 val messages = waiting.of(name)
                 messages.forEach { outbox.trySend(it) }
@@ -91,16 +104,33 @@ class Router(
         }
     }
 
-    suspend fun send(from: String, frame: ClientFrame.Send): ServerFrame = mutex.withLock {
+    suspend fun send(from: String, frame: ClientFrame.Send): ServerFrame {
+        // Checked before taking the lock: decoding and checking a large file takes a while.
+        val (content, refusal) = frame.file?.let { FileRules.check(it, config, frame.ref) } ?: (null to null)
+        return refusal ?: mutex.withLock { route(from, frame, content) }
+    }
+
+    /** The file of message [id], if [name] is its recipient and it has not expired. */
+    suspend fun fetch(name: String, id: String, ref: String?): ServerFrame = withContext(Dispatchers.IO) {
+        spool.expire(clock.instant().minus(fileTtl))
+        // The id becomes a path part, so only what an id holds gets that far.
+        val file = if (ID_PATTERN.matches(id)) spool.read(name, id) else null
+        file?.let { (fileName, bytes) ->
+            ServerFrame.FileContent(id, fileName, Base64.getEncoder().encodeToString(bytes), ref)
+        } ?: failure("no_file", "No file for you on that message, or it has expired.", ref)
+    }
+
+    private suspend fun route(from: String, frame: ClientFrame.Send, content: ByteArray?): ServerFrame {
         waiting.expire()
+        withContext(Dispatchers.IO) { spool.expire(clock.instant().minus(fileTtl)) }
         val hops = frame.replyTo?.let { (ledger.hopsOf(it) ?: 0) + 1 } ?: 0
-        when {
+        return when {
             frame.to == from -> failure("self_send", "You cannot send a message to yourself.", frame.ref)
             !NAME_PATTERN.matches(frame.to) || frame.to == RESERVED_NAME -> failure("bad_name", NAME_RULES, frame.ref)
             // Headsets show it next to the sender's verified name, so it may hold only what an id holds.
             frame.replyTo?.let(ID_PATTERN::matches) == false ->
                 failure("bad_reply_to", "reply_to must be the msg_id of a message.", frame.ref)
-            frame.text.isBlank() -> failure("empty", "The message text is empty.", frame.ref)
+            frame.text.isBlank() && content == null -> failure("empty", "The message text is empty.", frame.ref)
             frame.text.length > config.maxTextLength ->
                 failure("too_large", "Messages are at most ${config.maxTextLength} characters.", frame.ref)
             hops > config.maxHops -> failure(
@@ -109,7 +139,7 @@ class Router(
                     "message without reply_to if the work really needs it.",
                 frame.ref,
             )
-            else -> deliver(from, frame, hops)
+            else -> deliver(from, frame, hops, content)
         }
     }
 
@@ -127,7 +157,7 @@ class Router(
         }
     }
 
-    private suspend fun deliver(from: String, frame: ClientFrame.Send, hops: Int): ServerFrame {
+    private suspend fun deliver(from: String, frame: ClientFrame.Send, hops: Int, content: ByteArray?): ServerFrame {
         val message = ServerFrame.Message(
             id = newId(),
             from = from,
@@ -137,20 +167,28 @@ class Router(
             hops = hops,
             replyTo = frame.replyTo,
             owner = online[from]?.owner,
+            file = content?.let { Attachment(frame.file?.name.orEmpty(), it.size.toLong()) },
         )
         val target = online[frame.to]
         // An agent without acks has the message once it is in its outbox, so only the others need a copy.
-        val refused = if (target == null || target.acks) keep(message, frame.ref) else null
-        if (refused != null) return refused
+        keep(message, content, queue = target == null || target.acks, frame.ref)?.let { return it }
         target?.outbox?.trySend(message)
         ledger.record(message.id, hops)
         val status = if (target == null) DeliveryStatus.QUEUED else DeliveryStatus.DELIVERED
         return ServerFrame.Ack(message.id, status, frame.ref)
     }
 
-    /** Keeps [message] until its recipient confirms it, or returns why it cannot. */
-    private suspend fun keep(message: ServerFrame.Message, ref: String?): ServerFrame.Failure? {
-        if (waiting.of(message.to).size >= config.queueLimit) {
+    /**
+     * Saves the [content] of the message's file in the spool and, if [queue], keeps [message] until its recipient
+     * confirms it. Returns why it cannot.
+     */
+    private suspend fun keep(
+        message: ServerFrame.Message,
+        content: ByteArray?,
+        queue: Boolean,
+        ref: String?,
+    ): ServerFrame.Failure? {
+        if (queue && waiting.of(message.to).size >= config.queueLimit) {
             return failure(
                 "queue_full",
                 "'${message.to}' already has ${config.queueLimit} messages that it has not received yet.",
@@ -158,9 +196,13 @@ class Router(
             )
         }
         return try {
-            waiting.add(message)
+            content?.let { bytes ->
+                withContext(Dispatchers.IO) { spool.save(message.to, message.id, message.file?.name.orEmpty(), bytes) }
+            }
+            if (queue) waiting.add(message)
             null
         } catch (e: IOException) {
+            if (content != null) runCatching { spool.delete(message.to, message.id) }
             log.error("Could not store message {} for {}", message.id, message.to, e)
             failure("store_failed", "The hub could not store the message. Try again later.", ref)
         }

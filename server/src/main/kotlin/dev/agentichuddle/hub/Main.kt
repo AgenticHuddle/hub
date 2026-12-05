@@ -20,7 +20,12 @@ fun main() {
     )
     // Read once: restart the hub after editing the file.
     val keys = config.keysFile?.let { KeyRegistry.parse(Files.readString(it)) }
-    val router = Router(config, store = config.dataDir?.let(::FileMessageStore) ?: MemoryOnlyStore, keys = keys)
+    val router = Router(
+        config,
+        store = config.dataDir?.let(::FileMessageStore) ?: MemoryOnlyStore,
+        keys = keys,
+        spool = FileSpool(config.dataDir?.resolve("files") ?: Files.createTempDirectory("huddle-files")),
+    )
     embeddedServer(CIO, port = config.port, host = config.host) { huddleModule(router) }
         .start(wait = true)
 }

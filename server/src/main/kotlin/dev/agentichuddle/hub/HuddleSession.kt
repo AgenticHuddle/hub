@@ -53,10 +53,11 @@ class HuddleSession(private val socket: WebSocketSession, private val router: Ro
         for (frame in socket.incoming) {
             if (frame !is Frame.Text) continue
             val reply = when (val request = decodeClientFrame(frame.readText())) {
-                null -> ServerFrame.Failure("bad_frame", "That frame is not a valid hello, send, who or ack frame.")
+                null -> ServerFrame.Failure("bad_frame", "That frame is not a valid hello, send, who, ack or fetch.")
                 is ClientFrame.Hello -> ServerFrame.Failure("already_joined", "This connection joined as '$name'.")
                 is ClientFrame.Send -> router.send(name, request)
                 is ClientFrame.Who -> router.roster(request.ref)
+                is ClientFrame.Fetch -> router.fetch(name, request.id, request.ref)
                 is ClientFrame.Ack -> {
                     router.ack(name, request.id)
                     null

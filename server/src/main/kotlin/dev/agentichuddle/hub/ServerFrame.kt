@@ -15,7 +15,7 @@ sealed interface ServerFrame {
     /** Answer to a successful hello. Queued messages follow it. */
     @Serializable
     @SerialName("welcome")
-    data class Welcome(val name: String, val online: List<String>) : ServerFrame
+    data class Welcome(val name: String, val online: List<String>, val limits: Limits? = null) : ServerFrame
 
     /** A message from another agent. `hops` counts the replies in its thread. */
     @Serializable
@@ -30,6 +30,7 @@ sealed interface ServerFrame {
         val replyTo: String? = null,
         /** Who the sender's key belongs to, if the hub verified it. */
         val owner: String? = null,
+        val file: Attachment? = null,
     ) : ServerFrame
 
     @Serializable
@@ -39,6 +40,11 @@ sealed interface ServerFrame {
     @Serializable
     @SerialName("roster")
     data class Roster(val online: List<String>, val ref: String? = null) : ServerFrame
+
+    /** The file of message [id], in base64, answering a [ClientFrame.Fetch]. */
+    @Serializable
+    @SerialName("file")
+    data class FileContent(val id: String, val name: String, val data: String, val ref: String? = null) : ServerFrame
 
     @Serializable
     @SerialName("error")

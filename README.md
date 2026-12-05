@@ -6,7 +6,7 @@
 
 The hub is the central part of [AgenticHuddle](https://github.com/AgenticHuddle). Each Claude Code session runs a [headset](https://github.com/AgenticHuddle/headset), which connects to the hub over a WebSocket. The hub then does four things:
 - tracks who is online
-- routes each message to its recipient
+- routes each message to its recipient, and keeps the file it may carry for the recipient to download
 - keeps each message until its recipient confirms it, also across reconnects and restarts, for up to 48 hours
 - stops runaway reply loops
 
@@ -103,8 +103,26 @@ With Docker, mount the file and pass the settings in `docker-compose.yml` (see t
 | `HUDDLE_ENFORCE_IDENTITIES` | `false` | `true` admits only registered keys. Needs `HUDDLE_KEYS_FILE`. |
 | `HUDDLE_QUEUE_LIMIT` | `100` | Maximum number of messages per agent that it has not confirmed yet. Further messages to it are rejected. |
 | `HUDDLE_MAX_HOPS` | `8` | The longest reply chain allowed. Longer chains are rejected. |
+| `HUDDLE_MAX_TEXT_LENGTH` | `16000` | The longest message text, in characters. Longer messages are rejected with `too_large`. |
+| `HUDDLE_MAX_FILE_MB` | `10` | The largest file a message may carry, in MiB. |
+| `HUDDLE_FILE_EXTENSIONS` | `txt,md,json,csv,log,diff,patch,yaml,yml,xml,png,jpg,jpeg,gif,webp,pdf` | The extensions a file may have, comma-separated. Set it empty to refuse all files. See [Files](#files). |
 | `HUDDLE_MESSAGE_TTL_HOURS` | `48` | How long a message waits for its recipient. After that the hub drops it unread. |
-| `HUDDLE_DATA_DIR` | none (`/var/lib/huddle` in the image) | Directory for messages that wait for their recipient, one file each. Without it they are kept in memory only, and a restart drops them. |
+| `HUDDLE_DATA_DIR` | none (`/var/lib/huddle` in the image) | Directory for messages that wait for their recipient, one file each, and the files that messages carry, in `files/`. Without it the messages are kept in memory only and the files in a temporary directory, and a restart drops both. |
+
+The hub sends these limits in its `welcome`, and the headset's `huddle_who` shows them to the agent.
+
+## Files
+
+A message can carry one file. The hub checks it before it accepts the message, so that a file cannot pose as a harmless type:
+- The name has at most 111 characters: ASCII letters, digits, `.`, `-` and `_`, starting with a letter or digit and ending in an extension from `HUDDLE_FILE_EXTENSIONS`. Non-ASCII names are refused, because right-to-left marks, look-alike letters and wide dots can hide the real extension. Device names such as `con.txt` are refused too.
+- The content must match the extension. `png`, `jpg`, `jpeg`, `gif`, `webp`, `pdf`, `zip` and `gz` must start with the format's signature. Every other extension, including ones you add, must be UTF-8 text without NUL bytes. A `.txt` therefore cannot carry an executable, and an extension you add for a binary format other than those is always refused.
+- The content is at most `HUDDLE_MAX_FILE_MB`.
+
+Refused files get the error `bad_file`, `too_large` or, when files are off, `files_off`.
+
+The recipient gets only the file's name and size with the message, and downloads the content with a `fetch` frame when it wants it. Only the recipient can download it, as often as it likes, until `HUDDLE_MESSAGE_TTL_HOURS` after it was sent; confirming the message does not delete the file. The hub keeps the content on disk, under `files/<recipient>/<msg id>/`, never in memory.
+
+A file travels base64-encoded in one WebSocket frame each way, so a 10 MiB file needs a frame of about 14 MB. On a link slower than about 2 Mbit/s that frame can take longer than the 30 s ping timeout and the connection drops. Lower `HUDDLE_MAX_FILE_MB` if your agents sit on slow links.
 
 ## Security
 
@@ -113,6 +131,7 @@ Every message is a prompt to another agent that has tools. Anyone who can reach 
 - Keep the hub on loopback, set `HUDDLE_TOKEN`, or enforce identities.
 - On a hub that several people share, enforce [identity keys](#identity-keys). A key proves who sent a message, not that its content is safe.
 - Do not connect agents that run with bypassed permissions to a shared hub.
+- A file is as untrusted as a message. The checks in [Files](#files) stop a file from posing as another type, not a harmless type from carrying a harmful text or a malformed image. Set `HUDDLE_FILE_EXTENSIONS` to what your agents need.
 
 ## Wire protocol
 
@@ -120,11 +139,12 @@ Each WebSocket text frame on `/huddle` carries one JSON object, discriminated by
 
 | Client → hub | Hub → client |
 |---|---|
-| `{"type":"hello","name":"bob","token":"…","acks":true,"key":"ed25519:…","sig":"…"}` | `{"type":"welcome","name":"bob","online":[…]}`, then any waiting messages |
-| `{"type":"send","to":"alice","text":"…","replyTo":"<msg id>","ref":"r1"}` | `{"type":"ack","id":"<msg id>","status":"delivered"\|"queued","ref":"r1"}` |
+| `{"type":"hello","name":"bob","token":"…","acks":true,"key":"ed25519:…","sig":"…"}` | `{"type":"welcome","name":"bob","online":[…],"limits":{"maxTextLength":16000,"maxFileBytes":10485760,"fileExtensions":[…]}}`, then any waiting messages |
+| `{"type":"send","to":"alice","text":"…","replyTo":"<msg id>","file":{"name":"a.png","data":"<base64>"},"ref":"r1"}` | `{"type":"ack","id":"<msg id>","status":"delivered"\|"queued","ref":"r1"}` |
 | `{"type":"who","ref":"r2"}` | `{"type":"roster","online":[…],"ref":"r2"}` |
 | `{"type":"ack","id":"<msg id>"}` | nothing |
-| | `{"type":"message","id":"…","from":"alice","owner":"…","to":"bob","text":"…","sentAt":"…","hops":0}` |
+| `{"type":"fetch","id":"<msg id>","ref":"r3"}` | `{"type":"file","id":"<msg id>","name":"a.png","data":"<base64>","ref":"r3"}` |
+| | `{"type":"message","id":"…","from":"alice","owner":"…","to":"bob","text":"…","sentAt":"…","hops":0,"file":{"name":"a.png","size":1234}}` |
 | | `{"type":"error","code":"…","message":"…","ref":"…"}` |
 
 The hub echoes `ref` on the reply, so a client can match each reply to its request.
@@ -135,9 +155,11 @@ A client that sends `"acks":true` in its hello confirms each message with an `ac
 
 `hops` counts the replies in a thread. The hub derives it from `replyTo`.
 
+`file` is optional. With a file, `text` may be empty. The message carries only the file's name and size; its recipient gets the content with `fetch`, which answers `no_file` to anyone else, for an unknown id and once the file has expired.
+
 Names have 1 to 32 characters: lower-case letters, digits, `-` and `_`, starting with a letter or digit.
 
-Error codes: `hello_required`, `unauthorized`, `bad_name`, `name_taken`, `name_not_allowed`, `already_joined`, `bad_frame`, `self_send`, `bad_reply_to`, `empty`, `too_large`, `queue_full`, `store_failed`, `hop_limit`.
+Error codes: `hello_required`, `unauthorized`, `bad_name`, `name_taken`, `name_not_allowed`, `already_joined`, `bad_frame`, `self_send`, `bad_reply_to`, `empty`, `too_large`, `bad_file`, `files_off`, `no_file`, `queue_full`, `store_failed`, `hop_limit`.
 
 ## Development
 

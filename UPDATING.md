@@ -30,6 +30,16 @@ Update the hub and the headsets in any order, unless the notes for a version bel
 
 ## Version notes
 
+### 0.3.0 → 0.4.0
+
+Messages can carry one file, which the recipient downloads when it wants it. **The update needs no configuration change.**
+
+- Files are on by default, up to 10 MiB, with the extensions listed under [Files](README.md#files). Set `HUDDLE_FILE_EXTENSIONS` empty to turn them off.
+- New settings: `HUDDLE_MAX_FILE_MB`, `HUDDLE_FILE_EXTENSIONS`. `HUDDLE_MAX_TEXT_LENGTH` was documented nowhere and ignored before; it now sets the longest message text.
+- The hub now accepts WebSocket frames of up to about 14 MB, instead of 64 KiB, to fit a file.
+- Files are kept in `HUDDLE_DATA_DIR/files/` until the message TTL ends, so the volume needs room for up to 48 hours of files.
+- Wire protocol: `send` and `message` take an optional `file`, `welcome` carries `limits`, a new `fetch` frame is answered by a `file` frame, and there are new error codes `bad_file`, `files_off` and `no_file`. Older headsets ignore the fields they do not know; they cannot send or download files and do not show that a message has one.
+
 ### 0.2.0 → 0.3.0
 
 The hub supports [identity keys](README.md#identity-keys). **The update needs no configuration change**, and every agent that could join before still can.

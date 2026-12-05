@@ -13,6 +13,7 @@ import io.ktor.websocket.close
 import io.ktor.websocket.readText
 import kotlinx.coroutines.channels.ClosedReceiveChannelException
 import java.nio.file.Path
+import java.util.Base64
 import kotlin.test.Test
 import kotlin.test.assertEquals
 import kotlin.test.assertFailsWith
@@ -73,6 +74,27 @@ class HuddleModuleTest {
         assertEquals("ping", message.text)
         assertEquals("alice", message.from)
         assertEquals(1, (reply as ServerFrame.Message).hops)
+    }
+
+    @Test
+    fun `a file larger than the old frame limit is fetched by its recipient, and the welcome tells the limits`() =
+        testApplication {
+        val client = wsClient()
+        val alice = client.connect()
+        alice.sendRaw("""{"type":"hello","name":"alice"}""")
+        val welcome = alice.next() as ServerFrame.Welcome
+        alice.next()
+        val bob = client.join("bob", acks = true)
+        val data = Base64.getEncoder().encodeToString("x".repeat(300_000).toByteArray())
+
+        alice.sendRaw("""{"type":"send","to":"bob","text":"","file":{"name":"big.txt","data":"$data"}}""")
+        val message = bob.next() as ServerFrame.Message
+        bob.sendRaw("""{"type":"fetch","id":"${message.id}","ref":"f1"}""")
+        val file = bob.next()
+
+        assertEquals(HubConfig().limits, welcome.limits)
+        assertEquals(Attachment("big.txt", 300_000), message.file)
+        assertEquals(ServerFrame.FileContent(message.id, "big.txt", data, "f1"), file)
     }
 
     @Test

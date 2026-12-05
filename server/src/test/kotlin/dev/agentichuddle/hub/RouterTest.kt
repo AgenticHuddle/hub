@@ -4,13 +4,16 @@ import kotlinx.coroutines.channels.Channel
 import kotlinx.coroutines.test.runTest
 import org.junit.jupiter.api.io.TempDir
 import java.io.IOException
+import java.nio.file.Files
 import java.nio.file.Path
+import java.nio.file.attribute.FileTime
 import java.time.Clock
 import java.time.Duration
 import java.time.Instant
 import java.time.ZoneId
 import java.time.ZoneOffset
 import java.time.temporal.ChronoUnit
+import java.util.Base64
 import kotlin.io.path.listDirectoryEntries
 import kotlin.test.Test
 import kotlin.test.assertEquals
@@ -44,7 +47,8 @@ class RouterTest {
 
         assertNull(router.join("bob", null, bob))
 
-        assertEquals(listOf<ServerFrame>(ServerFrame.Welcome("bob", listOf("alice", "bob"))), bob.drain())
+        val welcome = ServerFrame.Welcome("bob", listOf("alice", "bob"), HubConfig().limits)
+        assertEquals(listOf<ServerFrame>(welcome), bob.drain())
     }
 
     @Test
@@ -143,6 +147,63 @@ class RouterTest {
         assertEquals("bad_name", failureCode(router.send("alice", ClientFrame.Send("B O B", "hi"))))
         assertEquals("empty", failureCode(router.send("alice", ClientFrame.Send("bob", "  "))))
         assertEquals("too_large", failureCode(router.send("alice", ClientFrame.Send("bob", "toolong"))))
+    }
+
+    @Test
+    fun `only the recipient can fetch a file, as often as it likes, also after confirming the message`(
+        @TempDir dir: Path,
+    ) = runTest {
+        val router = Router(HubConfig(), clock, spool = FileSpool(dir)) { "m${++nextId}" }
+        val data = Base64.getEncoder().encodeToString("hello".toByteArray())
+
+        router.send("alice", ClientFrame.Send("bob", "", file = FileUpload("a.txt", data)))
+        val bob = outbox()
+        router.join("bob", null, bob, acks = true)
+        val message = bob.drain().filterIsInstance<ServerFrame.Message>().single()
+        router.ack("bob", message.id)
+
+        assertEquals(Attachment("a.txt", 5), message.file)
+        val expected = ServerFrame.FileContent(message.id, "a.txt", data, "r1")
+        assertEquals(expected, router.fetch("bob", message.id, "r1"))
+        assertEquals(expected, router.fetch("bob", message.id, "r1"))
+        assertEquals("no_file", failureCode(router.fetch("alice", message.id, null)))
+        assertEquals("no_file", failureCode(router.fetch("bob", "../bob/${message.id}", null)))
+    }
+
+    @Test
+    fun `a file expires with the message TTL, and an agent without acks gets only its name`(
+        @TempDir dir: Path,
+    ) = runTest {
+        val router = Router(HubConfig(), clock, spool = FileSpool(dir)) { "m${++nextId}" }
+        val bob = outbox()
+        router.join("bob", null, bob)
+        bob.drain()
+        val data = Base64.getEncoder().encodeToString("hi".toByteArray())
+
+        router.send("alice", ClientFrame.Send("bob", "see file", file = FileUpload("a.txt", data)))
+        val message = bob.drain().single() as ServerFrame.Message
+        val fresh = router.fetch("bob", message.id, null)
+        val old = FileTime.from(clock.instant().minus(49, ChronoUnit.HOURS))
+        Files.setLastModifiedTime(dir.resolve("bob").resolve(message.id), old)
+
+        assertEquals(Attachment("a.txt", 2), message.file)
+        assertIs<ServerFrame.FileContent>(fresh)
+        assertEquals("no_file", failureCode(router.fetch("bob", message.id, null)))
+        assertTrue(dir.resolve("bob").listDirectoryEntries().isEmpty())
+    }
+
+    @Test
+    fun `a refused file is not delivered`() = runTest {
+        val router = router()
+
+        val spoofed = router.send("alice", ClientFrame.Send("bob", "x", file = FileUpload("a.png", "TVo=")))
+        val garbage = router.send("alice", ClientFrame.Send("bob", "x", file = FileUpload("a.txt", "%%%")))
+
+        assertEquals("bad_file", failureCode(spoofed))
+        assertEquals("bad_file", failureCode(garbage))
+        val bob = outbox()
+        router.join("bob", null, bob)
+        assertEquals(1, bob.drain().size)
     }
 
     @Test

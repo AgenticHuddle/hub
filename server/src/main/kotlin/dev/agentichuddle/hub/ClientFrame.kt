@@ -29,6 +29,7 @@ sealed interface ClientFrame {
         val text: String,
         val replyTo: String? = null,
         val ref: String? = null,
+        val file: FileUpload? = null,
     ) : ClientFrame
 
     @Serializable
@@ -39,4 +40,9 @@ sealed interface ClientFrame {
     @Serializable
     @SerialName("ack")
     data class Ack(val id: String) : ClientFrame
+
+    /** Asks for the file of message [id], which the client received. Answered by [ServerFrame.FileContent]. */
+    @Serializable
+    @SerialName("fetch")
+    data class Fetch(val id: String, val ref: String? = null) : ClientFrame
 }

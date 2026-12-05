@@ -42,6 +42,26 @@ class HubConfigTest {
     }
 
     @Test
+    fun `message and file limits come from the environment, and a blank extension list turns files off`() {
+        val config = HubConfig.fromEnvironment(
+            mapOf(
+                "HUDDLE_MAX_TEXT_LENGTH" to "100",
+                "HUDDLE_MAX_FILE_MB" to "2",
+                "HUDDLE_FILE_EXTENSIONS" to " .TXT, png ,",
+            ),
+        )
+
+        assertEquals(Limits(100, 2L * 1024 * 1024, listOf("png", "txt")), config.limits)
+        assertTrue(config.maxFrameBytes > 2L * 1024 * 1024 * 4 / 3)
+        assertEquals(emptySet(), HubConfig.fromEnvironment(mapOf("HUDDLE_FILE_EXTENSIONS" to " ")).fileExtensions)
+        assertEquals(HubConfig.DEFAULT_FILE_EXTENSIONS, HubConfig.fromEnvironment(emptyMap()).fileExtensions)
+        assertFailsWith<IllegalArgumentException> {
+            HubConfig.fromEnvironment(mapOf("HUDDLE_FILE_EXTENSIONS" to "tar.gz"))
+        }
+        assertFailsWith<IllegalArgumentException> { HubConfig.fromEnvironment(mapOf("HUDDLE_MAX_FILE_MB" to "0")) }
+    }
+
+    @Test
     fun `a non-loopback host needs a token`() {
         assertFailsWith<IllegalArgumentException> { HubConfig.fromEnvironment(mapOf("HUDDLE_HOST" to "0.0.0.0")) }
 
